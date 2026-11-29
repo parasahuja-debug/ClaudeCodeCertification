@@ -1,0 +1,445 @@
+# Claude Developer – Study Notes
+
+> Transcribed from handwritten notes. Grouped by topic. Items marked _(?)_ were
+> hard to read and should be checked.
+
+---
+
+## Table of Contents
+
+1. [Models & Sampling](#1-models--sampling)
+2. [Messages API – Requests, Limits & Stop Reasons](#2-messages-api--requests-limits--stop-reasons)
+3. [Streaming](#3-streaming)
+4. [Content Blocks](#4-content-blocks)
+5. [Extended Thinking](#5-extended-thinking)
+6. [Prompt Engineering](#6-prompt-engineering)
+7. [Structured Output & Tool Schemas](#7-structured-output--tool-schemas)
+8. [Tool Use](#8-tool-use)
+9. [Images, PDFs & Files](#9-images-pdfs--files)
+10. [Batch API & Prompt Caching](#10-batch-api--prompt-caching)
+11. [MCP (Model Context Protocol)](#11-mcp-model-context-protocol)
+12. [Context Engineering & Memory](#12-context-engineering--memory)
+13. [Workflows vs Agents](#13-workflows-vs-agents)
+14. [Agent SDK](#14-agent-sdk)
+15. [Claude Code](#15-claude-code)
+16. [Permission Modes & Rules](#16-permission-modes--rules)
+17. [Hooks](#17-hooks)
+18. [Claude Managed Agents](#18-claude-managed-agents)
+19. [Strands Agents](#19-strands-agents)
+20. [Auth, Secrets & Deployment](#20-auth-secrets--deployment)
+21. [Accelerators](#21-accelerators)
+
+---
+
+## 1. Models & Sampling
+
+- **Sonnet 4.x** → faster comparative latency & lower pricing than 4.8 _(?)_
+- **4.1** → deprecated
+- **4.8** → significantly higher capability, moderate-latency option
+- **Haiku** → manual extended thinking with a precise token budget
+
+### Sampling
+
+- A language model does **not** pick a fixed next token → it produces a
+  **probability distribution** over possible next tokens and **samples** from
+  it.
+- **Temperature** helps pick the most relevant tokens.
+  - Low temperature → most fitting (most probable) tokens.
+- **Newest models do not accept sampling parameters** → steer everything through
+  the prompt.
+  - No `temperature`, `top_p`, `top_k` → sending them returns a **400 error**.
+- No identical output guaranteed for two distinct calls.
+- Small model with reasoning → spends more tokens.
+
+---
+
+## 2. Messages API – Requests, Limits & Stop Reasons
+
+- **SDK** handles auth, request construction, retries, response parsing.
+  - SDK & REST reach the **same API**.
+- Request with **input larger than the context window** → **rejected with a
+  validation error** before generation begins.
+- Request whose input fits but **still reaches the ceiling** → model stops and
+  returns output generated so far, with stop reason
+  **`model_context_window_exceeded`**.
+- **Timeout error** → the **streaming API** resolves it.
+- **`stop_reason: refusal`** → detect & route to a separate fallback path.
+- **Refusal & truncation** both still produce output:
+  - Refusal → `stop_reason: refusal`
+  - Truncation → `stop_reason: max_tokens` (max limit)
+
+---
+
+## 3. Streaming
+
+Event order (you can reassemble full blocks, **not** act on a partial block):
+
+```
+message_start
+  content_block_start
+  content_block_delta   (can be multiple)
+  content_block_stop
+message_delta
+message_stop
+```
+
+- **`content_block_start`** → marks the beginning of a new content block &
+  precedes its delta events.
+- **`content_block_stop`** → once a content block at a given index has received
+  all its delta events, it will **not change further**.
+- **`message_stop`** → end of the entire stream.
+- Anthropic SDK exposes:
+  - **Python** → `get_final_message()`
+  - **TypeScript** → `finalMessage()`
+  - Aggregates all streamed events into the complete message — identical to a
+    non-streaming call.
+
+---
+
+## 4. Content Blocks
+
+- `text`
+  - Role: assistant (Claude)
+  - Contains: Claude's response
+- `tool_use`
+  - Role: assistant (Claude)
+  - Contains: Tool name, unique tool-call ID, input args
+- `tool_result`
+  - Role: user
+  - Contains: What your code returns after running the tool — **in the
+    immediately following user turn**
+- `thinking`
+  - Role: assistant (Claude)
+  - Contains: Claude's internal reasoning (when extended thinking is enabled)
+
+---
+
+## 5. Extended Thinking
+
+- **Per-call setting.**
+- **Thinking tokens cost the same as output tokens.**
+- **Thinking blocks** you get back → **return to the API unchanged** on the next
+  turn.
+  - Content is encrypted → not meant to be read by humans.
+
+### When NOT to use it (a well-framed prompt instead)
+
+- Mechanical / lookup / classification
+- Format conversion / extracting fields
+- Short factual answers
+
+### When to enable it
+
+- Multi-step reasoning
+- Holding several constraints at once
+- Agentic loop where the model plans across several tool calls
+
+---
+
+## 6. Prompt Engineering
+
+- **Tone, scope, format** → put in the **system prompt**.
+- **Long context** → main document at the **top**, query/instruction at the
+  **end**.
+- In the prompt, **mention Claude's name/model** so Claude identifies itself
+  correctly in your app.
+- Zero-shot → when the task is simple.
+- **Description fails → examples convert** (few-shot).
+- More capable model → zero-shot; smaller model → few-shot.
+- Output not as intended but task is right → **few-shot**.
+- An edge case → name the variant or add an example that covers it.
+- **Plan** → all instructions with JSON schema & few-shot.
+
+---
+
+## 7. Structured Output & Tool Schemas
+
+- **`output_config.format`** with type **`json_schema`** → output schema.
+- **Strict tool** → tool definitions → arguments Claude sends are **validated
+  against the input schema**.
+- **JSON output & prefilling** → **don't combine**.
+- **No deeply nested schemas** → flat schema + lower latency.
+- Team adds a **nested object to an existing JSON schema** →
+  - First request with the new schema → **pays for compiling its grammar**.
+  - Compiled grammar is then **cached for 24 hours**.
+
+---
+
+## 8. Tool Use
+
+- **`tool_choice` default** → `auto`.
+- Claude defaults to **parallel tool calls**.
+  - `disable_parallel_tool_use` → one tool call per turn.
+- **Tool selection depends on:** name, description, input schema
+  - → when to use / when not to use
+  - → the input your tool accepts
+- **Discard raw tool output** (file content, search results) once already
+  processed.
+- **Instructions** → put in the user turn that follows the tool result.
+- **Evaluator–optimizer** → a dedicated evaluator LLM's feedback drives
+  iterative refinement by a generator LLM.
+
+---
+
+## 9. Images, PDFs & Files
+
+### Ways to send an image
+
+1. **Base64** → encode image bytes as a base64 string in an image block → bytes
+   travel in the message to the API.
+2. **URL reference** → only the URL travels.
+3. **Files API** → upload the file, then reference it by `file_id` → one-time
+   upload cost.
+
+- **High-resolution image** → more tokens.
+- Image cost ≈ **(width / 28) × (height / 28)** tokens.
+- **PDF** → block type is **`document`**, not `image`.
+
+---
+
+## 10. Batch API & Prompt Caching
+
+- **Message Batches API** accepts **256 MB** or **100,000 requests** in a single
+  batch call.
+  - Returns a batch ID → **poll for completion**.
+- **Prompt caching** (Messages API) → `cache_control` field of type
+  **`ephemeral`**.
+
+---
+
+## 11. MCP (Model Context Protocol)
+
+### How tool use works over MCP
+
+MCP client sends a **list-tools request** to the MCP server, receives the full
+tool list back, and passes it to Claude.
+
+### Server "failed" in agent system init message
+
+- Network issue → unreachable URL or firewall blocking
+  - Server type: Remote (HTTP)
+- Missing env variable
+  - Server type: stdio
+- Missing package or runtime not in `PATH` (e.g. Node.js for `npx`)
+  - Server type: stdio
+
+- **MCP timeout** → slow-starting server needs more time.
+
+### Credentials
+
+- **stdio server** → pass credentials in the **`env`** field.
+- **HTTP/SSE server** → **headers** (auth token).
+
+### Cost & tool visibility
+
+- By default, all MCP server tools go into Claude's context.
+- **Deferred loading enabled** → delays loading until the model needs it.
+- Individual tools can be turned on/off.
+- **Permission rules** → whether an exposed tool **may run**.
+- **`enabled` flag** → whether the model **sees** the tool at all.
+
+### Allowlisting
+
+- `mcp__*` (all servers) → **maximum attack surface**.
+- Allow only specific servers → `mcp__<server>__*`.
+
+### Resources & prompts
+
+- **Direct resource** → no parameter.
+- **Templated resource** → has a parameter (e.g. doc address takes a doc ID).
+- MCP servers can also **expose prompts**.
+
+### Claude API MCP connector
+
+- Remote servers only → HTTP.
+
+---
+
+## 12. Context Engineering & Memory
+
+**Context engineering** = deciding:
+
+- what goes into the context window,
+- what comes out as a summary,
+- what doesn't enter at all.
+
+- **Prune tool output after use** → context-window management.
+- **Memory tool** → add tool name (`memory`) to **`exclude_tools`** so its
+  results are never removed during context clearing.
+- **Compaction preserves CLAUDE.md** → a section there telling which files &
+  reasoning to preserve will be followed.
+
+### Memory types
+
+- In-context memory
+  - Behaviour: Lost when session ends
+- External storage
+  - Behaviour: State in a DB
+- Summarised memory
+  - Behaviour: Condensed version of prior conversation, injected at start
+- No persistent memory
+  - Behaviour: Each session is independent
+
+---
+
+## 13. Workflows vs Agents
+
+Choose an **agent** when:
+
+- You can specify the goal/tools but **not the path**.
+- User input varies.
+- Tasks require **creative sequencing** of available tools.
+
+### Levels of control
+
+- **Raw API loop**
+  - You do: Send request → read `tool_use` → execute tool & append results
+    yourself. You own the full loop. Use when you want full control over each
+    step.
+- **Agent SDK**
+  - You do: You own tool execution
+  - Platform does: Loop structure, context management, tool registration
+- **Claude Managed Agents** (public beta)
+  - You do: Send an event & get a response; define model, prompt, tools, MCP
+    servers, skills **once**
+  - Platform does: Runs the agent
+
+---
+
+## 14. Agent SDK
+
+- **`query()`** → returns an **async iterator** that yields messages as they
+  arrive.
+  - Not synchronous → use async / `asyncio`.
+- By default the SDK uses a **minimal system prompt**, whereas Claude Code uses
+  the full one.
+  - Set `systemPrompt` to the **`claude_code` preset** to get the same behaviour
+    as Claude Code.
+- **Session persistence:**
+  - Python → always persists on disk.
+  - TypeScript → `persistSession: false` on each `query()` call.
+- **`maxTurns` / `maxBudgetUsd`** → documented way to cap the loop.
+- Filesystem settings (including **CLAUDE.md** and **skills**) are loaded per
+  the **`settingSources`** config.
+- **Skills in agent definition:**
+  - Skills listed → **preloaded** into agent context at startup.
+  - Unlisted skills → remain invocable via the **Skill tool**.
+- **Subagents do not inherit skills** → give an explicit list in the subagent
+  configuration.
+
+---
+
+## 15. Claude Code
+
+- **CLAUDE.md** loads every session in the Claude Code CLI.
+- When CLAUDE.md already exists, `/init` **suggests improvements** rather than
+  overwriting it.
+- Workflow for a task: **explore → plan (review) → code**.
+- **Rules files** → must have `paths`; without `paths` they load unconditionally
+  at launch, like CLAUDE.md.
+- **Built-in subagents:**
+  - **Plan / Explore** → skip CLAUDE.md.
+  - **General-purpose** → loads both CLAUDE.md & rules _(?)_.
+
+---
+
+## 16. Permission Modes & Rules
+
+- `default`
+  - Behaviour: Auto-approves read-only; all edits/shell still require permission
+  - Confirmation: Needs confirmation
+- `acceptEdits`
+  - Behaviour: Auto-approves read-only, file edits & common filesystem commands
+    (`mkdir`, `touch`, `rm`, `mv`, `cp`, `sed`) inside the working directory
+  - Confirmation: No confirmation on common commands
+- `plan`
+  - Behaviour: No edits — read-only / proposes
+- `auto`
+  - Behaviour: Everything approved, **but still gates**: production deploys,
+    migrations, mass deletes, credential exfiltration, force push
+  - Confirmation: Use rather than bypass
+- `dontAsk`
+  - Behaviour: Any tool not in the allow list is **denied**
+  - Confirmation: No confirmation
+- `bypassPermissions`
+  - Behaviour: All tool calls approved
+  - Confirmation: Not overridable → set **deny rules**
+
+- **Deny rule wins over allow rule**, regardless of mode.
+- `acceptEdits` covers file edits — **not MCP tools**.
+- Low-stakes edits, no human → `acceptEdits` ✓.
+- Needs human confirmation → deny rules.
+- **`allowedTools`** → pre-approved tool list.
+  - Any tool not covered by allow/deny rules still **falls through to the
+    permission mode**, where it may be auto-approved (e.g. in
+    `bypassPermissions`).
+- **Wildcard in `allowedTools`** → affected calls are auto-approved.
+- **`defaultMode: auto`** → the setting should be in **User or Managed**
+  settings (not Local or Project).
+
+---
+
+## 17. Hooks
+
+- **Exit code 2** → **blocking** error.
+- Any other exit code, or a hook that fails to start → **non-blocking** error.
+- A script in a hook should **trap its own errors**.
+
+---
+
+## 18. Claude Managed Agents
+
+- Adopting Managed Agents → **Anthropic REST API**.
+- Anthropic runs the agent & a **per-session sandbox**.
+- **Define once:** prompt, model, tools, MCP servers, skills.
+
+---
+
+## 19. Strands Agents
+
+- Lets developers turn **Python functions into tools** with the `@tool`
+  decorator; a **model-driven loop** chooses when to invoke them.
+- **Model-agnostic** → providers like Amazon Bedrock & Anthropic can be swapped
+  while tools/loop stay unchanged.
+- **Agents can be wrapped as tools.**
+- Loop runs **in-process** with the SDK (no separate orchestration).
+- Runs wherever Python runs.
+
+---
+
+## 20. Auth, Secrets & Deployment
+
+### Choosing auth
+
+- Remote service with **user identity**
+  - Use: OAuth
+- Remote service with **service identity**
+  - Use: API key
+- Local service with **file-system access**
+  - Use: stdio
+
+### API key handling
+
+- **CI pipeline using the Agent SDK** → key is **injected as a secret by the
+  pipeline runner**, not baked into code.
+- **Separation** → don't keep the key where the code is.
+- **Storage** → key store.
+- **Rotation** → rotate regularly.
+
+### Moving environments
+
+- Moving an **OAuth-authenticated MCP server** to a new environment → add the
+  **new host's redirect URI** to the OAuth app registration.
+
+---
+
+## 21. Accelerators
+
+A solution **packaged so future engagements start from a working foundation**:
+
+- **Agent template**
+  - Contains: System prompt, tool schemas, loop structure
+- **MCP server package**
+  - Contains: Tools the server exposes, with their inputs & install scope
+- **Eval suite**
+  - Contains: Graded test set & the judge rubric
