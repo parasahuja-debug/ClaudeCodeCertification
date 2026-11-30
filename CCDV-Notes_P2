@@ -1,0 +1,227 @@
+# Claude Delivery, Evals & Reliability – Study Notes
+
+> Transcribed from handwritten notes (part 2). Grouped by topic. Items marked
+> _(?)_ were hard to read and should be checked.
+
+---
+
+## Table of Contents
+
+1. [Delivery Lifecycle](#1-delivery-lifecycle)
+2. [Platform Choice](#2-platform-choice)
+3. [Design Doc](#3-design-doc)
+4. [Evals](#4-evals)
+5. [Graders](#5-graders)
+6. [Improving with the Eval Loop](#6-improving-with-the-eval-loop)
+7. [Testing & Tracing](#7-testing--tracing)
+8. [API Errors & Retries](#8-api-errors--retries)
+9. [Monitoring](#9-monitoring)
+10. [Prompt Caching](#10-prompt-caching)
+11. [Security & Trust Boundaries](#11-security--trust-boundaries)
+12. [Auth, Secrets & Deployment](#12-auth-secrets--deployment)
+13. [Accelerators & Handoff](#13-accelerators--handoff)
+
+---
+
+## 1. Delivery Lifecycle
+
+- **Requirement** → e.g. a data-residency rule.
+- **Design** → the platform that satisfies it.
+- **Deploy** → gating promotion on evals; pinning the model ID & clarifying
+  promotion _(?)_.
+- **Operate** → instrumenting spend & latency in production.
+
+---
+
+## 2. Platform Choice
+
+- **Latency** → from the customer's region.
+- **Compliance** → against their existing certifications.
+- **Cost** → total per call.
+- For **regulated customers**, compliance is **pass/fail** (not a trade-off).
+
+---
+
+## 3. Design Doc
+
+A design doc defines four things, and each one feeds a later artifact:
+
+- **Success criteria for features**
+  - → become the cases your eval is graded against.
+- **Failures the system can survive**
+  - → what your error handling must cover:
+    - What the user gets when a failure is not recovered.
+    - Mark each error **terminal** or **retriable**.
+- **Cost & latency the system must stay inside**
+  - → the budget you instrument against:
+    - Per-request budget
+    - Monthly cost ceiling
+    - Latency target
+    - Minimum reliability
+    - The decision threshold _(?)_
+- **Trust boundary the system must defend**
+  - Input you treat as **data** (not instructions).
+  - Actions you take with tools.
+  - What action would be unintended.
+
+---
+
+## 4. Evals
+
+- An eval = **collecting cases, expectations & graders**.
+- Eval run:
+  1. Load the dataset of cases.
+  2. Run each case through the feature.
+  3. Grade each output.
+  4. Aggregate the score (e.g. 1–10).
+- Run the eval **before each feature** ships.
+- Change the prompt, tool or model → then **rerun** the eval.
+- Define **what "good" looks like as a number**.
+- **Coverage** → catches edge cases; coverage comes from **volume**.
+
+---
+
+## 5. Graders
+
+- **Exact / string match** — the **cheapest** grader.
+  - Use when the output is one of a set of known values in the correct form.
+- **Code grader** — checks whether the output **satisfies a rule**:
+  - Valid JSON / unparseable code
+  - Out-of-range numbers
+  - Missing required fields
+- **LLM-as-judge** — for open-ended output (e.g. a summary):
+  - Faithfulness
+  - Instruction following
+  - Completeness
+  - Tone that no code rule can express
+  - The judge provides **strengths, weaknesses & reasoning alongside the
+    score**.
+  - Ask for **reasoning first**, then the score.
+
+---
+
+## 6. Improving with the Eval Loop
+
+- **Make one change at a time** to make the loop work.
+  - Change one of: prompt, model (switch), or add an example.
+  - **Keep the change if the score goes up.**
+- Low score → understand the **why** before changing anything.
+- The eval tells you **which cases failed**; the **per-case output** tells you
+  the **category**:
+  - **Formatting failure** → prompt / output instructions.
+  - **Factual failure** → retrieval step.
+  - **Long-input failure** → contextual handling.
+
+---
+
+## 7. Testing & Tracing
+
+- **Unit** → tests a component separately.
+- **Functional** → is it behaving as expected?
+- **Integration** → two components together.
+- **End-to-end** → the whole flow, input to output.
+- **A test says a failure exists; tracing tells you where it is.**
+- The **format contract between two steps** is important.
+
+---
+
+## 8. API Errors & Retries
+
+### Retriable
+
+- **429** → rate limit.
+- **529** → temporarily overloaded.
+- **All 5xx** are retriable, including **500, 502, 503, 504**.
+- **NOTE:** respect the **`retry-after`** header included in the API response.
+
+### Terminal (don't retry)
+
+- **400** → bad request.
+- **401** → auth failure.
+- **403**, **404**.
+- **Refusal** → no retry.
+
+### SDK
+
+- The SDK **retries transient failures** up to a configurable number of
+  attempts.
+- Handle in your own code:
+  - Rate limits
+  - Network drops
+  - Timeouts
+  - Malformed responses
+
+### Budget
+
+- Define the **baseline first**: retry budget and latency ceiling _(?)_.
+
+---
+
+## 9. Monitoring
+
+- Every call → **three metrics**:
+  - Error rate
+  - Latency
+  - Usage
+- **Post-tool hook** → log tool results.
+
+---
+
+## 10. Prompt Caching
+
+- **Automatic**, or on request with **explicit breakpoints**.
+- Default cache lifetime → **5 minutes**.
+- A **1-hour** lifetime is also available.
+
+---
+
+## 11. Security & Trust Boundaries
+
+- **Validate what reaches the model** → defends against prompt injection /
+  jailbreaks.
+- **Agent role → allowlist** → only specific tools allowed.
+- Treat tool results and user input as **data**, not instructions.
+
+---
+
+## 12. Auth, Secrets & Deployment
+
+### Choosing auth
+
+- Remote service with **user identity** → OAuth.
+- Remote service with **service identity** → API key.
+- Local service with **file-system access** → stdio.
+
+### API key handling
+
+- **CI pipeline using the Agent SDK** → key is **injected as a secret by the
+  pipeline runner**, not baked into code.
+- **Separation** → don't keep the key where the code is.
+- **Storage** → key store.
+- **Rotation** → rotate regularly.
+
+### Moving environments
+
+- Moving an **OAuth-authenticated MCP server** to a new environment → add the
+  **new host's redirect URI** to the OAuth app registration.
+
+---
+
+## 13. Accelerators & Handoff
+
+### Accelerator
+
+A solution **packaged so future engagements start from a working foundation**:
+
+- **Agent template** → system prompt, tool schemas, loop structure.
+- **MCP server package** → tools the server exposes, with their inputs & install
+  scope.
+- **Eval suite** → graded test set & the judge rubric.
+
+### What maintainers should get
+
+- Focused code
+- A runnable example
+- A test
+- A statement of assumptions
+- Licensing rights confirmed **before** technical review
