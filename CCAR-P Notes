@@ -1,0 +1,356 @@
+# CCAP – Claude Certified Architect (Professional): Study Notes
+
+> Transcribed from handwritten notes. `[?]` marks words that were hard to read.
+
+## 1. Model limits and failure modes
+
+- **When freshness or authority matters** → reintroduce the data yourself,
+  rather than relying on the model's training data.
+- **Request exceeding the model's token limit** → `400`
+  (`invalid_request_error`), message: "Prompt too long".
+- **Request exceeding the API's byte limit** → `413` (`request_too_large`).
+- **Generation runs into the window ceiling** →
+  `model_context_window_exceeded` stop reason, truncated output.
+
+### Mitigation
+
+- Check the `usage` field on every response, or use the token counting API
+  before you hit send.
+- Use progressive context loading, chunking, and front-loading of critical info.
+
+### Matching the problem to the fix
+
+- **High-stakes numerical accuracy** → deterministic computation or tool
+  execution.
+- **Model follows instructions while drifting** → system prompt, restate the
+  goal, structured output, code execution.
+- **Confidence evaluation** → use human-in-the-loop and validation.
+- **Model is unreliable on niche, private or fast-changing topics** → use web
+  search, retrieval, tools or MCP to make external systems the source of truth
+  instead of the model.
+
+### Model properties
+
+- **Next-token prediction** → use citations, uncertainty signalling and a
+  generator–verifier loop.
+- **Knowledge** → see "unreliable topics" above.
+- **Working memory** → the context window.
+- **Steerability** →
+
+## 2. The three layers of a deployment
+
+Every deployment involves all three layers.
+
+- **Entry point** → claude.ai (web, mobile, desktop), Claude Code, a custom
+  app built on the API.
+  - Decided by: the user and the work.
+- **Build-time interface** → Direct API, SDKs, MCP, Agent SDK.
+  - Decided by: the engineering team and integration.
+- **Delivery route** → Anthropic directly, AWS Bedrock, GCP Vertex AI,
+  Microsoft Foundry.
+  - Decided by: partnerships, commitments and compliance posture.
+
+- **Claude Code** (wrapper) → built for developers running a terminal.
+
+## 3. Architecting: splitting the work
+
+- **When architecting**, work out what the ask is, which systems you have
+  available to address it, where human judgement needs to be involved, and
+  where Claude can help.
+- **What Claude does** (reading, interpreting) → work that benefits from
+  language understanding: summarization, planning, drafting, tool-mediated
+  action.
+- **What existing systems do** (priority, lookup, storage) → order status
+  service, policy engine, rule table, DB record.
+- **For each part of the request** → ask not only whether Claude *can* do it,
+  but whether Claude *should* do it.
+
+### Justify each assignment through
+
+- **Reversibility** → can a wrong call be undone?
+- **Accountability** → who must answer for it?
+- **Stakes** → what does a wrong call cost?
+
+## 4. Three patterns to choose from
+
+### Augmented LLM (high predictability, low autonomy)
+
+- Single model invocation: send request → model completes → code handles the
+  result.
+- The model does one bounded job in one pass.
+- Use when the task is well defined and the output is verifiable, so there is
+  no reason to split it across multiple steps.
+
+### Workflow (mid predictability, mid autonomy)
+
+- Named steps, orchestrated in code.
+- A step may or may not call Claude.
+
+### Agent (low predictability, high autonomy)
+
+- Give Claude a goal and a set of tools; the model determines its own sequence
+  of steps to reach the goal.
+- Control flow lives in the model, not in code.
+- Use when the path is unknown and the cost of unpredictability is accepted.
+- In production: turn budget, explicit permissions, stopping criteria.
+- Move to more autonomy only if needed.
+
+### Sub-patterns within a workflow
+
+- **Chaining** → step 2 takes step 1's output as input.
+- **Routing** → a classifier, often Claude itself.
+- **Parallelization** → when subtasks are independent.
+- **Evaluator–optimizer** → the 1st model call produces an attempt at the
+  output, the 2nd model call evaluates it.
+
+### Factors for choosing
+
+Error cost → observability → cost → latency → predictability.
+
+### Try prompting before fine-tuning
+
+1. Optimize the prompt.
+2. Add tool use or retrieval.
+3. Move to a stronger pattern (evaluator–optimizer).
+4. Only then consider fine-tuning.
+
+## 5. Multi-agent delegation
+
+### When work spreads across contexts
+
+- **Subagent failure** → orchestrator retries, routes it elsewhere, or drops
+  it and flags it. Keep subagent work idempotent.
+- **Orchestrator failure** → unrecoverable, so protect state.
+
+### What belongs where
+
+- **HITL** → irreversible or high-stakes actions.
+- **Coverage check at synthesis** → multi-agent delegation.
+- **Recoverable failure retry in the subagent** → multi-agent delegation.
+- **Confident synthesis over incomplete work** (a failure to guard against) →
+  multi-agent delegation.
+
+## 6. Reference architectures
+
+References, not blueprints to adhere to. Each reference architecture carries
+its own eval suite.
+
+- **Agent** → for work that can't be written in advance. The model gets
+  autonomy, but limit its tools, its turns and its budget.
+- **RAG** → a stable, known corpus. The index is a snapshot: right for
+  knowledge, not for live status (too late for live state).
+- **Evaluator–optimizer** → claims, invoices, contracts (semi-structured
+  documents).
+- **Routing** → classify intent → route to the right backend → RAG,
+  transactional API or human approval.
+- **Coding agent** (agentic) → investigate, deterministic checks, subagents,
+  human review.
+
+## 7. RAG: chunking and indexing
+
+### Chunking
+
+1. **Fixed** → split into uniform spans (with overlap). For homogeneous,
+   semi-structured text.
+2. **Semantic** → split at meaningful boundaries. For prose, where a retrieved
+   chunk is self-contained.
+3. **Hierarchical** → follows document structure: heading, subheading.
+4. **Structural** → store in a DB.
+
+### Indexing (how to make a chunk findable)
+
+1. **Dense** → semantic similarity: meaning, not words.
+2. **Sparse / keyword (BM25)** → exact terms, IDs, codes, names.
+3. **Hybrid** → both combined, returning two ranked lists → **RRF**: each
+   result is ranked in each list and the combined score favours items that
+   rank well in both.
+
+### Trade-offs
+
+1. **Retrieval quality** → does the right chunk come back?
+2. **Latency** → how long retrieval adds to each request.
+3. **Maintenance** → pipeline cost.
+
+- Smaller chunks + hybrid → better retrieval quality, at the cost of latency.
+- Larger chunks / dense only → lower latency and maintenance, but misses exact
+  matches.
+
+## 8. Model, context window and context strategy
+
+- **Active attention span** → resets between calls.
+- **Persistent application state** → owned and managed by the system.
+- **Summaries and memory layer** → application-managed continuity: anything
+  that persists does so because the app stores it and passes it back.
+
+### Model choice
+
+- Start with **Sonnet**.
+- **Opus** → demanding reasoning, advanced coding, research synthesis.
+- Move up or down a tier only when the eval set confirms the quality trade-off
+  is acceptable.
+
+### Context strategy: progressive vs monolithic
+
+**Progressive** → retrieve just in time and load what the next step needs.
+
+- Use for: multi-turn dialogue, agent loops where each step depends on state,
+  workflows.
+- Issues: prompt caching is harder; decisions that depend on detail dropped in
+  an earlier turn.
+
+**Monolithic** → put everything in the prompt at once: full doc, full
+conversation, full retrieved corpus.
+
+- Works for bounded tasks with predictable input sizes.
+- Works for:
+  - a stable prefix that benefits from prompt caching;
+  - single-shot Q&A where retrieval latency isn't worth paying;
+  - reasoning that genuinely requires simultaneous access to all material.
+- Issues: the working-memory cliff, attention quality, tool-loop conversations.
+
+**RAG**
+
+- Use when the content is too large to fit the space, the source changes
+  faster, or source citation is required.
+- Issues: retrieval quality needs its own eval; queries requiring synthesis
+  across docs, since retrieval scores chunks independently.
+
+### Compaction
+
+- Use when a session turns into a multistep workflow and is filling the context
+  window fast, and where recent state matters more.
+- Where it breaks:
+  - exact IDs;
+  - summarization is a model call, with its own latency, cost and failure modes;
+  - compaction is largely one-way.
+
+### Running agent: context over a session
+
+- **Session start** → monolithic prefix: small, stable context (ideal for
+  prompt caching).
+- **Active work** → progressive: the latest addition is what the next step
+  needs.
+- **Discovery** → just-in-time retrieval: the relevant slice.
+- **Context filling** → compaction: what we tried, what we learned.
+
+**Architectural takeaway** → what the model needs at the start → what it
+needs at most steps → what it might need on demand → what mattered earlier,
+compressed without losing decision detail.
+
+## 9. Extended thinking
+
+- A per-request capability.
+- **Opus 4.6 and later, Sonnet 4.6 and later, Sonnet 5** → adaptive thinking
+  with the `effort` parameter, not a token budget.
+- **Adaptive thinking** → the model decides whether to think and how much,
+  based on complexity: it reasons hard on difficult requests and skips
+  thinking on trivial ones.
+- **Fable 5** → adaptive thinking is the only thinking mode.
+- **Manual thinking token budget** (`budget_tokens`) → deprecated on 4.6,
+  removed on Sonnet 5.
+- Thinking tokens are billed as output tokens and generally add latency.
+- With no extended thinking, no thinking tokens are generated or billed.
+- When the model reasons internally, you choose the latency and token cost.
+- **Done working on the prompt** → choose extended thinking (you pay for
+  thinking tokens and additional latency).
+- **Grade before shipping** → graded against a rubric or programmatically.
+- **If latency is the binding constraint** → model tier and extended thinking
+  are load-bearing.
+- **If cost is the binding constraint** → tier and context strategy.
+
+## 10. Prompting
+
+### System prompt
+
+One-off chat vs hundreds of requests a day depending on it [?]. A system prompt
+needs (no ambiguity, no underspecifying):
+
+- a clear statement of role and scope;
+- constraints the model must hold (what it must not do, what it must always
+  do);
+- an output contract.
+
+### Templates
+
+- A **template** is a system prompt (with parameterized slots) plus fixed
+  scaffolding.
+- Fixed scaffolding carries consistency and safety.
+- Each person supplies variable content and inherits the guardrails without
+  reauthoring.
+
+### Description (4D competency applied to prompts)
+
+Scope of the task → format of the output → constraints.
+
+- Restate the goal as a single instruction [?].
+- Name the format.
+- Bound the constraints.
+
+### Prompting techniques
+
+- **Zero-shot** → instructions only, no examples. For well-specified tasks the
+  model already handles reliably. The default.
+- **Few-shot** → a handful of input/output examples. For tasks where the
+  desired format or judgement is easier to show than describe.
+- **Chain of thought** → prompt the model to reason step by step before
+  answering. For multistep reasoning, arithmetic, logic, and tasks where the
+  path matters to the answer.
+- **More capable model** → less scaffolding (fewer examples, less
+  step-by-step instruction). **Less capable model** → needs more.
+- **Prompts** → balanced examples, no assumptions baked in (the model should
+  not presume an answer), phrase neutrally.
+
+### Prompt caching
+
+- **Cache breakpoint** → marks the boundary between the fixed (cacheable) part
+  and the variable part. Static part before dynamic, always.
+- If the fixed portion is small, caching costs more than it saves.
+
+### Modular prompt library
+
+- A shared collection of prompts and templates → lightweight governance,
+  shared across codebases or a team.
+- Skill →
+- Stable prefix = role + tone rules + output contract + guardrails.
+
+## 11. Entry points
+
+- **Claude.ai** (web, mobile and desktop app) → chat product.
+- **Claude Code** (terminal, IDE plugin for VS Code and JetBrains, desktop,
+  web at claude.ai/code) → agentic coding tool: reads files, edits code, runs
+  commands, handles multistep tasks.
+- **Claude Cowork** → desktop agent for non-developers (under configurable
+  permissions).
+- **Claude in Chrome** → browsing agent; takes actions on behalf of the user.
+- **Claude for Excel** → spreadsheet agent.
+
+## 12. Build-time interfaces
+
+- **Direct API** → HTTP interface to Claude.
+- **SDKs** (Python, TypeScript, Java, Go, Ruby) → same capability as the API;
+  handle auth, request format, retries, streaming, tool use. The loop still
+  sits in your code.
+- **Agent SDK** (`@anthropic-ai/claude-agent-sdk`) → managed agent loop that
+  handles iteration, tool execution and termination.
+
+### API vs SDK vs Agent SDK
+
+- API and SDK share the same entry point. The SDK is an opinionated wrapper
+  stacked over the API.
+- The SDK is the default; drop to HTTP when a feature isn't handled by the SDK.
+- One request, one response → API or SDK.
+- Claude acting across multiple turns → Agent SDK.
+
+### Sandboxing
+
+Containment around the workspace in which Claude Code runs: filesystem
+boundaries, network egress rules, a controlled command surface.
+
+## 13. Delivery routes (cloud providers)
+
+- **CSP-mediated route** (Bedrock, Vertex, Foundry) → new features may lag
+  behind what the direct API offers.
+- **GCP Vertex AI** → called via the Anthropic Vertex client or the Google
+  SDK.
+- What differs in a CSP integration: model ID, version string, regional
+  availability, and CSP-side features that wrap inference.
