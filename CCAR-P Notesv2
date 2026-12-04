@@ -1,0 +1,218 @@
+# CCAP – Claude Certified Architect (Professional): Study Notes, Part 2
+
+**Enterprise Integration and Production**
+
+> Transcribed from handwritten notes. `[?]` marks words that were hard to read.
+
+## 1. Evals
+
+- **Evals as acceptance criteria** → test the system before it goes to prod,
+  or after model updates.
+
+### Evals before code
+
+An **eval** is a structured test that checks whether the system returns the
+expected and accurate output. Writing evals first:
+
+1. States what success means in measurable terms.
+2. Surfaces and exposes design assumptions early, when changing them is very
+   cheap.
+3. Acts as a gate → determines whether a model swap, a prompt change or a new
+   retrieval strategy measurably improved the system.
+
+### A small, contained eval workflow
+
+1. **Define the task** → state the behaviour you are evaluating and write a
+   prompt to test it.
+   - Output: a task specification with the prompt, the test and the pass
+     criteria.
+2. **Build a golden dataset** → assemble inputs and edge cases. This dataset
+   is what your evals run against.
+   - Output: a labeled dataset with expected outputs.
+3. **Run automated checks** → pass each prompt and compare the output against
+   your expected result. Automated checks are fast and cheap.
+   - Output: a pass/fail record per item.
+4. **Score with a judge** → tone and accuracy of reasoning, appropriateness of
+   edge-case responses.
+   - Output: a score per item, with reasoning.
+5. **Interpret and act** → aggregate scores tell you where the system is and
+   whether a change moved it in the right direction. Change → rubric mean [?].
+   - Output: an overall score and a per-category breakdown.
+
+### Three kinds of evals
+
+1. **Code-based evals** → run deterministic checks (exact match, regex match,
+   length pass) in milliseconds and cost nothing.
+2. **Model-based evals** → a judge model assesses output that requires
+   interpretation, and costs roughly as much as the model itself.
+3. **Human review evals** → for high-stakes and novel behaviours. Slowest and
+   most expensive.
+
+**How a judge works** → the judge reviews the output (with the prompt) against
+a scoring rubric and returns a score and its reasoning. The judge prompt is
+itself a prompt that needs evaluation.
+
+Judges score: response quality, instruction following, reasoning accuracy,
+safety and handling of ambiguous inputs.
+
+### Grading ladder
+
+Reach for the cheapest reliable method first.
+
+- **Code-based grading** → if a behaviour can be checked in code, then it
+  should be.
+- **LLM as judge** → use a detailed rubric and a constrained verdict (a small,
+  fixed set of labels rather than free scores). Calibrate against human
+  examples.
+
+### Success criteria
+
+1. Identify the behaviour specifically.
+2. Set the threshold (decide what counts as passing).
+3. Identify failure modes.
+4. Include unclear inputs in the golden dataset.
+
+### Single-turn vs multi-turn evals
+
+- **Single-turn eval** → will not tell you how a system holds up across a
+  conversation.
+- **Multi-turn eval** → scores the system over a sequence of exchanges rather
+  than on a single prompt and response. It checks:
+  - whether the system keeps earlier context straight over turns;
+  - whether it answers a follow-up prompt without losing or inventing
+    details;
+  - whether output holds as the conversation runs longer.
+- This category needs its own golden dataset → full conversation transcripts
+  [?], covering follow-ups, topic shifts, and the conversation lengths you
+  will see in prod.
+
+### Eval cost
+
+- A model-based eval is an API call.
+- Cost should not be a reason to keep the eval set small [?]. No
+  under-evaluation.
+- Something about eval set updating → [left blank in notes]
+
+## 2. From proof of concept to production
+
+### Why a proof of concept (POC) misleads
+
+A POC runs on low volume and clean inputs, so it misleads on:
+
+1. **Cost** → the POC shows negligible cost, but it was usually tested on only
+   10–50 requests.
+2. **Latency** → P95 latency under concurrent load is a different number.
+3. **Reliability** → the POC has no retry logic, no fallback and no circuit
+   breaker.
+4. **Failure modes** → the POC is tested on a positive dataset. Watch for
+   silent degradation, made-up opinions on edge cases, and complete failure.
+
+### Before you finalize the architecture: build a cost and latency model
+
+1. Call volume (requests per day, per month).
+2. Token budget per request (input tokens plus expected output tokens).
+3. Model tier.
+
+- **Cost model** → not on average usage.
+- **Latency case** → P95 is the more useful design target.
+- Use caching for both cost and latency: cache-control markers in the request
+  (try prompt caching).
+
+### Reliability
+
+- **Retry transient errors** → retry with exponential backoff (longer delay
+  between attempts). Set max attempts and a total wait time. (API call)
+- **Fallback chain** → the fallback should be tested as part of default
+  behaviour. (Orchestrator layer)
+- **Circuit breakers** → measure the error rate, and act when it drops below
+  the threshold [?]. (Service boundary)
+
+### Operating in production
+
+- **Eval agents** on stopping behaviour, not just output quality.
+- **Monitor retrieval** precision and recall as a system metric, not just
+  output quality. Keep retrieval quality in the eval loop.
+- **Model version pinning** → operational discipline.
+
+## 3. Sizing a use case
+
+**Production cost model** → build it before any code is written.
+
+Four inputs drive the cost model:
+
+1. **Call volume** → calls per month (coming from the business requirement).
+2. **Set a token budget per request** → input tokens + output tokens.
+3. **Project the monthly cost** → multiply call volume by input token count at
+   the input token rate; same for output.
+4. **Run a sensitivity analysis** → what if call volume doubles, or the token
+   distribution shifts?
+
+- Account for the Batch API and prompt caching [?].
+
+## 4. Scoping a use case
+
+1. **Business requirement → capability list** → name each capability
+   separately, so it can be assigned to the appropriate owner.
+2. **Capability list → architecture sketch** → for each capability, decide
+   where it belongs: does Claude own it, an existing system, or a human in the
+   loop?
+3. **Architecture sketch → boundary conditions** → state where the
+   architecture works and under which conditions it doesn't. Feasibility is a
+   verdict plus the conditions that make the verdict true.
+4. **Boundary conditions → scope in the SOW** → the statement of work
+   contains the boundary conditions: what's in the design and what's out of
+   scope.
+
+## 5. Technical feasibility assessment
+
+Check the request against the four model properties:
+
+- **Next-token prediction** → does it require a probabilistic or a
+  deterministic check?
+- **Knowledge** → does it depend on information that is rare, contested,
+  recent or domain-specific?
+- **Working memory** → does the input fit in the context window? Watch long
+  docs, multi-doc tasks and extended conversations.
+- **Steerability** → will instructions persist? Will output stay consistent?
+
+## 6. Feasibility verdict
+
+The verdict tells the business owner whether the system can be built within
+budget and constraints.
+
+- **Feasible as scoped** → the argument across the 4 AI properties favours
+  Claude: cost is within the ceiling, P95 latency is within the SLA, and no
+  capability requires more. State assumptions clearly.
+- **Feasible with constraints** → for example:
+  - document length under a threshold;
+  - retrieval index refreshed on a defined schedule;
+  - human review for outputs below a confidence threshold.
+
+  Document each constraint, and identify the failure mode if it breaks.
+- **Not feasible** → can't be delivered within scope and budget.
+
+A feasibility verdict cannot be issued before you know: call volume, input
+size (model tier) and latency requirement.
+
+## 7. Business value and ROI
+
+Connect the scoped architecture to financial and performance outcomes:
+
+1. Hours saved.
+2. Error rates reduced.
+3. Cycle time shortened.
+4. Revenue protected.
+
+### Business case: return on 5 pillars
+
+1. **Efficiency** → same work done faster or cheaper.
+2. **Productivity** → more output from the same people.
+3. **Transformation**.
+4. **Solution cost**.
+5. **Performance SLA**.
+
+### Baseline vs projected state
+
+- **Baseline state** → how the work is done today (in the unit the business
+  case is about).
+- **Projected state** → when Claude comes in (measured in the same unit).
