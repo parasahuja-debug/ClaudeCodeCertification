@@ -1,0 +1,358 @@
+# Claude Certified Architect – Professional (CCAP): Study Notes
+
+> Transcribed from handwritten notes. Entries marked `(?)` were hard to read in the original.
+
+## Table of Contents
+
+1. [Entry Point Decision](#1-entry-point-decision)
+2. [Constraint Integration Matrix](#2-constraint-integration-matrix)
+3. [Production Observability](#3-production-observability)
+4. [A/B Testing, Shadow Testing & Discernment](#4-ab-testing-shadow-testing--discernment)
+5. [Team Adoption, Skills & Plugins](#5-team-adoption-skills--plugins)
+6. [Safety: Model vs. Architect Responsibility](#6-safety-model-vs-architect-responsibility)
+7. [Guardrails & Risk Categories](#7-guardrails--risk-categories)
+8. [Injection, Refusals & Fail Modes](#8-injection-refusals--fail-modes)
+9. [Skill Vetting](#9-skill-vetting)
+10. [Bias, Fairness & Human Review](#10-bias-fairness--human-review)
+
+---
+
+## 1. Entry Point Decision
+
+**The first decision is the entry point.** Compliance constraints help you rule out options early.
+
+| Entry point     | What it gives you |
+|-----------------|-------------------|
+| **Direct API**  | Full control over request, response, errors, retries, streaming and tool orchestration |
+| **SDK**         | Handles the HTTP layer; you write the orchestration in code |
+| **Claude Code** | Primary user is a developer. **Not** a product for multiple end users |
+| **Agent SDK**   | Runs the loop: handles iteration, tool execution and termination |
+
+---
+
+## 2. Constraint Integration Matrix
+
+For every regime, answer five questions: **Where it runs · How it connects · Who it trusts · What it handles (data handling) · What it logs**
+
+### 2.1 Attorney–Client Privilege
+
+- **Where it runs:** The API runs behind the firm's own app, through a firm-approved gateway that logs requests.
+- **How it connects:** The gateway sits between users and Claude. It holds the API key, enforces who can do what, and keeps an audit log the firm owns.
+- **Who it trusts:** Users log in through SSO. The server grants permissions; users cannot claim them.
+- **What it handles:** All privileged content flows through the gateway.
+- **What it logs:** Every exchange is logged at the gateway.
+
+### 2.2 HIPAA (PHI: Protected Health Information)
+
+- **Where it runs:** On a configuration covered by a **Business Associate Agreement (BAA)**. HIPAA-eligible paths:
+  - Claude API (with a signed BAA with Anthropic)
+  - AWS Bedrock
+  - Google Vertex AI
+- **How it connects:** The cloud provider mediates the integration. The BAA must cover the specific configuration in use.
+- **Who it trusts:** Users are authenticated by the partner's auth system.
+- **What it handles:** PHI is stripped down to only what the task needs **before** the API call is made.
+- **What it logs:** Request, model version, user identity and data scope. Logs are retained per HIPAA requirements.
+
+### 2.3 GDPR & Data Residency
+
+- **Where it runs:** Model execution is confined to a specific approved region.
+  - Done through a cloud route, or through the Claude API directly using `inference_geo` (supports US or global).
+  - **No EU support** on the direct API, so the cloud route is used instead.
+  - Where the Claude API is used, the **DPA is with Anthropic directly**.
+  - Microsoft EU data residency: no confirmed timeline.
+- **How it connects:** The execution region is locked at the integration layer and checked on every request. Data does not leave the approved region.
+- **Who it trusts:** Users are verified within the approved data region and handled per GDPR requirements.
+- **What it handles:** Personal data is only accessed within the pinned region.
+- **What it logs:** Who accessed what data, the legal basis for processing, and when it will be deleted.
+
+### 2.4 FedRAMP & Government
+
+- **Where it runs:** On a cloud configuration that holds the required FedRAMP authorization at the correct impact level. Eligible paths:
+  - Claude for Government
+  - AWS Bedrock GovCloud
+  - Google Vertex AI Assured Workloads
+  - **No direct API**
+- **How it connects:** The architecture is limited to the specific cloud and configuration that carries the authorization.
+- **Who it trusts:** Users authenticate through the agency-approved identity provider. An agency role and policy layer controls access.
+- **What it handles:** Data is handled according to agency classification rules.
+
+### 2.5 Internal AI Policy
+
+- **Where it runs:** On a cloud provider, using the route approved by the CIO.
+- **How it connects:** The architecture is limited to what procurement has approved.
+- **Who it trusts:** Users log in through the partner's standard SSO, with role assignments.
+- **What it handles:** Data is handled per the partner's classification scheme.
+- **What it logs:** Logs go into the partner's existing logging system.
+
+### Quick Reference
+
+| Regime | Key constraint | Direct API? |
+|---|---|---|
+| Attorney–client | Firm-owned gateway + audit log | Yes, behind the gateway |
+| HIPAA | BAA covers the exact config; minimize PHI | Yes, with a signed BAA |
+| GDPR | Region pinned; checked on every request | No EU support; use a cloud route |
+| FedRAMP | Authorized cloud at the right impact level | **No** |
+| Internal policy | CIO-approved route; procurement limits | Depends on approval |
+
+---
+
+## 3. Production Observability
+
+### What to log
+
+Log every action taken:
+
+- Request, model version, input tokens, output tokens, cost, latency, stop reason
+- Tool calls, user role, session ID, whether a cache was used
+- **Outcome:** whether the downstream system accepted the output
+- Latency relative to the SLA (?)
+
+> **PII:** Redact **before** the API call, so PII never reaches the prompt. Sanitize responses **before** writing them to logs.
+
+### Observability answers four questions
+
+1. What is the system doing?
+2. How well is it performing?
+3. When did it change?
+4. Why did it change?
+
+### Building blocks
+
+| Component | Purpose |
+|---|---|
+| **Request-level tracing** | One ID → the full trace of a request |
+| **Metric aggregation** | Roll request-level data into metrics: p50/p95 latency, task success rate |
+| **Anomaly detection** | Alerting on cost, p95 latency and other metrics |
+| **Change attribution** | Identify when a change happened and its cause: model drift, data drift, or a model update |
+
+---
+
+## 4. A/B Testing, Shadow Testing & Discernment
+
+### A/B testing (live traffic)
+
+- **Hypothesis:** A specific, falsifiable statement that names the treatment, the expected direction of the primary metric, and any limits on secondary metrics.
+- **Treatment & control assignment:** Assign at random to **treatment** (new version) and **control** (current version).
+- **Primary metric:** One metric, defined **before** the experiment runs. Examples: task success rate, cost per completion, p95 latency, a user-satisfaction proxy. **Choose it before seeing results.**
+- **Sample size:** Must be large enough for statistical significance.
+
+> **Note:** A prompt change that improves task success rate but raises cost by 30% **may not be a net win.**
+
+### Shadow testing vs. live A/B
+
+| | Shadow testing | Live A/B |
+|---|---|---|
+| **How it works** | Requests reach the new version, but its responses are **not returned to users**. Outputs are logged and scored offline | Real users get the new version |
+| **Use when** | A single bad output is too risky | The deployment can absorb a small, bounded exposure to a worse version **and** traffic is high enough to reach a statistically meaningful sample |
+| **Payoff** | Safe evaluation | You measure with real user behavior |
+
+**When traffic is too low** (real users won't give enough signal), use a **golden dataset** or an **offline rubric**.
+
+### Discernment
+
+Judging each output as **Acceptable / Needs revision / Needs override**, and **feeding that judgment back into evals**.
+
+### Business-metric translation layer
+
+Observability needs a **translation layer** that connects technical metrics to business metrics.
+
+| Business metrics | Technical metrics they map to |
+|---|---|
+| Average handle time | Latency |
+| First-contact resolution rate | Success rate |
+| Customer satisfaction score | Quality / success signals |
+
+> **Define business metrics when the system is designed, not after the business review.**
+
+---
+
+## 5. Team Adoption, Skills & Plugins
+
+### Team adoption
+
+- Start with a **senior champion**, then roll out in batches.
+- *Example:* A 2,000-person org wants Claude Code across four departments → enable **one champion in each department**.
+
+### Skill distribution
+
+| Method | Behavior |
+|---|---|
+| **Owner-provisioned skill** | Uploaded under *Org settings → Skills*. Available to the **whole org at once**. No versioning or rollback |
+| **Plugin** | Use when only **selected members** should get it. Assign the plugin to a group |
+| **Claude Code project skill** | A filesystem artifact that lives in the project repo |
+| **API skills** | Called programmatically by the partner's own product |
+
+### Plugins
+
+- **Install preference:** Required · Installed by default · Available · Not available
+- **Group-scoped distribution:**
+  - Group targeting
+  - Version-controlled updates from a connected repo
+  - Supports **rollback and versioning**
+
+### Operational readiness
+
+- Teach teams the **symptom → cause path**, so they aren't firefighting on their own.
+- A **runbook** captures it and defines a clear **escalation path**.
+- Symptom checklist: **model**, **prompting**, or **retrieval drift**.
+
+---
+
+## 6. Safety: Model vs. Architect Responsibility
+
+**Key question:** How much safe behavior does the model already handle, and how much is yours to build?
+
+- **Built-in layer:** Handles broad, general-purpose harms. It does **not** know your specific domain or policies.
+- **Training documents:** Help the model respond to ambiguous or sensitive requests. When goals conflict, the model's priorities are: **be broadly safe → be ethical → follow guidelines → be genuinely helpful**.
+
+### Training-time alignment vs. inference-time controls
+
+| Training-time alignment | Inference-time controls |
+|---|---|
+| Shapes model behavior **before deployment** | **Runtime guardrails:** system instructions, input/output checks, tool permissions, human approval gates |
+| Defaults to safe responses | **Enforces rules specific to your deployment** |
+| Does **not** enforce any rule of yours | |
+
+### Safety is four layers
+
+Each layer adds architecture and engineering work.
+
+| # | Layer | Covers | Owner |
+|---|---|---|---|
+| 1 | **Trained behavior** | Broad classes of harmful or unsafe output | Anthropic |
+| 2 | **System prompt instructions** | Role, tone, stated constraints | Architect |
+| 3 | **Runtime screening** | Input and output screening | Architect |
+| 4 | **Authorization** | Whether a specific action is permitted | Architect |
+
+---
+
+## 7. Guardrails & Risk Categories
+
+### Risk categories: check the design against each
+
+1. **Direct prompt injection:** User-crafted input (or role-play) that overrides system instructions.
+2. **Indirect prompt injection:** Malicious content arriving through retrieval or tool output.
+3. **Token budget exhaustion:** Oversized or adversarially padded inputs.
+4. **Tool & action abuse:** Calling a side-effecting tool outside policy.
+5. **Data exposure:** Sensitive fields entering the context window or logs where they shouldn't.
+
+> **IMP:** The risk assessment must be a **written artifact**.
+
+### Where guardrails sit on the request
+
+1. **Input screening:** Runs **before** the model call and decides whether the request reaches the model.
+2. **Output screening:** Runs **before** the response reaches the user and checks that the output is safe to return.
+3. **Tool call authorization:** Checks whether the action is permitted.
+
+### Non-deterministic vs. deterministic checks
+
+Deterministic checks work where the rules are clear and well defined.
+
+| Guardrail | Non-deterministic (model-based) | Deterministic (code-based) |
+|---|---|---|
+| **Input screening** | Intent, jailbreak and prompt-injection detection with a **lightweight model** | Blocklist, regex, length limit |
+| **Output screening** | Groundedness, quality, toxicity, policy compliance with a **judge model** | PII / forbidden-field leakage, schema violation |
+| **Tool call authorization** | **Rarely**: authorization should be deterministic | **Almost always**: action allowlist, identity check, scope validation |
+
+---
+
+## 8. Injection, Refusals & Fail Modes
+
+### Second injection vector
+
+Instructions can arrive through **retrieved content or tool output**.
+→ **Screen retrieved content and tool output before appending them to the model's context.**
+
+### Refusals on the API
+
+- Anthropic runs **streaming classifiers**.
+- On the API, the response returns a refusal: `stop_reason: "refusal"`, accompanied by a `stop_details` object (on newer models (?)).
+- Some models don't return `stop_details`, so **tolerate a missing object and fall back to generic handling**.
+- **Handling in the app:**
+  - Reset the conversation
+  - Remove or rephrase the offending content
+  - Clear history
+
+### Fail open vs. fail closed
+
+The question is what happens when the screen (verifier) is unreachable.
+
+- **Fail open:** Let everything through.
+- **Fail closed:** Block everything.
+
+### Full request path
+
+```
+User input
+   │
+   ▼
+Input screening (model-based / code-based, fail closed)
+   │
+   ▼
+Model call ──► Output screening (judge model / code-based, fail closed)
+   │                     ▲
+   ▼                     │
+Tool call authorization (deterministic)
+   │
+   ▼
+Response to user
+(blocked or failed requests are logged for later reconstruction)
+```
+
+---
+
+## 9. Skill Vetting
+
+Before using a skill:
+
+1. **Read it.** Look for network calls, credential reads, shell execution and filesystem access.
+2. **Run it with least privilege**, or in a sandbox.
+3. **Check the source.**
+
+---
+
+## 10. Bias, Fairness & Human Review
+
+### Four entry points for bias
+
+| Entry point | How bias gets in |
+|---|---|
+| **Retrieval corpus** | Some groups over-represented or under-represented |
+| **Prompt framing** | The prompt encodes an assumption |
+| **Few-shot examples** | All examples lean the same way |
+| **Downstream routing** | Skewed routing of outputs (?) |
+
+### Fairness
+
+- **IMP:** Inputs and outputs must be **reproducible**.
+- A fairness assessment helps you spot skew or unjustified outcomes.
+- **IMP:** Capture **decision-level logs**; you need them to find and fix skew.
+- **Fairness is not only the model's job.** Skew can live in the retrieval engine and in routing or logging too, and it leads to unequal outcomes.
+
+### Human review: only when it matters
+
+Add human review when:
+
+1. **Reversibility:** The action can't be undone.
+2. **Cost of a wrong decision:** High.
+3. **Confidence:** Low.
+
+### Where humans sit
+
+| Placement | Latency | Control / quality | Cost |
+|---|---|---|---|
+| **Pre-approval** | Spikes | Better quality | High |
+| **Post-action** | Low | Less control | Low |
+| **Sampled review** | Moderate | Moderate | Moderate |
+
+### Calibrating model confidence
+
+1. Ask the model to rate its confidence.
+2. Ask several times and count how often the answers agree.
+3. Use a small model (as a checker (?)).
+4. Validate structured JSON output.
+
+### Compliance route
+
+- Needs an **owner**.
+- Needs a **living evidence artifact**, re-evaluated as the technology changes.
